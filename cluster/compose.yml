@@ -1,0 +1,223 @@
+x-common-security: &common-security
+  security_opt:
+    - no-new-privileges:true
+
+services:
+
+  broker:
+    <<: *common-security
+    image: confluentinc/cp-server:${TAG}
+    hostname: broker
+    container_name: broker
+    ports:
+      - "9092:9092"
+      - "9101:9101"
+    networks:
+      - kafka
+    healthcheck:
+      test: curl -fail --silent --insecure http://broker:8090/v1/metadata/id || exit 1
+      interval: 10s
+      retries: 5
+      start_period: 20s
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: 'CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT'
+      KAFKA_ADVERTISED_LISTENERS: 'PLAINTEXT://broker:29092,PLAINTEXT_HOST://localhost:9092'
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_JMX_PORT: 9101
+      KAFKA_JMX_HOSTNAME: localhost
+      KAFKA_PROCESS_ROLES: 'broker,controller'
+      KAFKA_CONTROLLER_QUORUM_VOTERS: '1@broker:29093'
+      KAFKA_LISTENERS: 'PLAINTEXT://broker:29092,CONTROLLER://broker:29093,PLAINTEXT_HOST://0.0.0.0:9092'
+      KAFKA_INTER_BROKER_LISTENER_NAME: 'PLAINTEXT'
+      KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER'
+      KAFKA_LOG_DIRS: '/tmp/kraft-combined-logs'
+      # Replace CLUSTER_ID with a unique base64 UUID using "bin/kafka-storage.sh random-uuid" 
+      # See https://docs.confluent.io/kafka/operations-tools/kafka-tools.html#kafka-storage-sh
+      CLUSTER_ID: 'MkU3OEVBNTcwNTJENDM2Qk'
+
+  schema-registry:
+    <<: *common-security
+    image: confluentinc/cp-schema-registry:${TAG}
+    hostname: schema-registry
+    container_name: schema-registry
+    depends_on:
+      broker:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+    networks:
+      - kafka
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: 'broker:29092'
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+
+  c3prometheus:
+    <<: *common-security
+    image: confluentinc/cp-enterprise-prometheus:2.2.0
+    hostname: c3prometheus
+    container_name: c3prometheus
+    volumes:
+      - ./vol/config:/mnt/config
+    ports:
+      - "9090:9090"
+    networks:
+      - kafka
+    command: "--config.file=/mnt/config/prometheus.yml --enable-feature=otlp-write-receiver --web.enable-lifecycle"
+    environment:
+      #CONFIG_PATH: "/mnt/config"
+      SHOULD_LOG_TO_FILE: false
+
+  c3_alertmanager:
+    <<: *common-security
+    image: confluentinc/cp-enterprise-alertmanager:2.2.0
+    hostname: alertmanager
+    container_name: alertmanager
+    depends_on:
+      - c3prometheus
+    volumes:
+      - ./vol/config:/mnt/config
+    ports:
+      - "9093:9093"
+    networks:
+      - kafka
+    command: "--web.external-url=http://localhost --config.file=/etc/alertmanager/alertmanager.yml"
+    environment:
+      #CONFIG_PATH: "/mnt/config"
+      SHOULD_LOG_TO_FILE: false
+
+  # Please access the Control Center UI via http://localhost:9021
+  control-center:
+    <<: *common-security
+    image: confluentinc/cp-enterprise-control-center-next-gen:2.2.0
+    hostname: control-center
+    container_name: control-center
+    healthcheck:
+      start_period: 10s
+      interval: 10s
+      retries: 20
+      test: curl --fail --silent http://control-center:9021 --output /dev/null || exit 1
+    depends_on:
+      - broker
+      - schema-registry
+      - c3prometheus
+      - c3_alertmanager
+    volumes:
+      - ./vol/config:/mnt/config
+    # command: "rm -rf /usr/share/java/confluent-control-center/protobuf-java-util-3.24.4.jar && /etc/confluent/docker/launch;'"
+    ports:
+      - 9021:9021
+      - 9022:9022
+      - 1237:1237
+    networks:
+      - kafka
+    environment:
+      # general settings
+      CONTROL_CENTER_BOOTSTRAP_SERVERS: 'broker:29092'
+      #CONTROL_CENTER_CONNECT_CONNECT-DEFAULT_CLUSTER: 'connect:8083'
+      CONTROL_CENTER_CONNECT_HEALTHCHECK_ENDPOINT: '/connectors'
+      CONTROL_CENTER_SCHEMA_REGISTRY_URL: "http://schema-registry:8081"
+      CONTROL_CENTER_REPLICATION_FACTOR: 1
+      CONTROL_CENTER_INTERNAL_TOPICS_PARTITIONS: 1
+      CONTROL_CENTER_MONITORING_INTERCEPTOR_TOPIC_PARTITIONS: 1
+      CONFLUENT_METRICS_TOPIC_REPLICATION: 1
+      PORT: 9021
+      #CONTROL_CENTER_LOG4J_ROOT_LOGLEVEL: INFO
+      #CONTROL_CENTER_LOG4J_LOGLEVEL: INFO
+#      CONTROL_CENTER_MODE_ENABLE: "management"
+
+      CONTROL_CENTER_METRICS_TOPIC_REPLICATION: 1
+      CONTROL_CENTER_METRICS_TOPIC_PARTITIONS: 1
+      #confluent.controlcenter.cmf.healthcheck.interval.sec=600
+      # The health check is always enabled, but will fail in our demo. Setting the interval to a high value to avoid log spam
+      # Not necessary in Control Center Version 2.3 and above
+      CONTROL_CENTER_CMF_HEALTHCHECK_INTERVAL_SEC: 600000
+
+      # Amount of heap to use for internal caches. Increase for better throughput
+      CONTROL_CENTER_STREAMS_CACHE_MAX_BYTES_BUFFERING: 100000000
+      CONTROL_CENTER_STREAMS_CONSUMER_REQUEST_TIMEOUT_MS: "960032"
+      CONTROL_CENTER_STREAMS_NUM_STREAM_THREADS: 1
+
+      # HTTP and HTTPS to Control Center UI
+      CONTROL_CENTER_CONFLUENT_CONTROLCENTER_REST_LISTENERS: http://0.0.0.0:9021
+      CONTROL_CENTER_CONFLUENT_CONTROLCENTER_REST_ADVERTISED_URL: http://control-center:9021
+
+      # Schema Registry
+      CONTROL_CENTER_CONFLUENT_CONTROLCENTER_LICENCE_MANAGER_ENABLE: "false"
+
+      CONTROL_CENTER_STREAMS_CONFLUENT_METADATA_SERVER_URLS_FAIL_ON_401: 'false'
+      CONTROL_CENTER_STREAMS_CONFLUENT_METADATA_ENABLE_SERVER_URLS_REFRESH: 'false'
+
+      # C3 Next Gen
+      CONTROL_CENTER_PROMETHEUS_ENABLE: true
+      CONTROL_CENTER_PROMETHEUS_URL: http://c3prometheus:9090
+      CONTROL_CENTER_PROMETHEUS_RULES_FILE: /mnt/config/trigger_rules-generated.yml
+      CONTROL_CENTER_ALERTMANAGER_URL: http://alertmanager:9093
+      CONTROL_CENTER_ALERTMANAGER_CONFIG_FILE: /mnt/config/alertmanager-generated.yml
+      
+
+  
+  # cassandra:
+  #   hostname: cassandra
+  #   image: cassandra
+  #   environment:
+  #     MAX_HEAP_SIZE: 1G
+  #     HEAP_NEWSIZE: 256M
+  #   ports:
+  #    - "9042:9042"
+
+  # cassandra-schema:
+  #   image: jaegertracing/jaeger-cassandra-schema
+  #   depends_on:
+  #     - cassandra
+
+  # # Please access the Jaeger UI via http://localhost:16686
+  # jaeger:
+  #   image: jaegertracing/all-in-one:1.12
+  #   hostname: jaeger
+  #   container_name: jaeger
+  #   depends_on:
+  #     - cassandra
+  #     - cassandra-schema
+  #     - broker
+  #   ports:
+  #     - "5775:5775/udp"
+  #     - "6831:6831/udp"
+  #     - "6832:6832/udp"
+  #     - "5778:5778"
+  #     - "16686:16686"
+  #     - "14268:14268"
+  #     - "14250:14250"
+  #     - "9411:9411"
+  #   environment:
+  #     SPAN_STORAGE_TYPE: cassandra
+
+  # Please access the Jaeger UI via http://localhost:16686
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    hostname: jaeger
+    container_name: jaeger
+    restart: always
+    environment:
+      - COLLECTOR_ZIPKIN_HTTP_PORT=9411
+      - POSTGRES_PASSWORD=password
+      - POSTGRES_DB=nextcloud
+    ports:
+      - 5775:5775/udp
+      - 6831:6831/udp
+      - 6832:6832/udp
+      - 5778:5778 
+      - 16686:16686
+      - 14268:14268
+      - 14250:14250
+      - 9411:9411
+      - 4318:4318
+    networks:
+      - kafka
+
+networks:
+  kafka:

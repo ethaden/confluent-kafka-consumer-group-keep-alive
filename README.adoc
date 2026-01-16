@@ -1,0 +1,144 @@
+= Workaround for keeping a Kafka consumer group from expiring
+
+This example code shows a workaround for keeping a consumer group alive without actively consuming from it. Typically, a consumer group is remembered by Kafka for 7 days, then it is forgotten. If you want to consume from a consumer group less frequently than every 7 days, and still want to consume from the latest offsets you have seen before (i.e. you do not want get reset to either the latest or earliest offset per partition), this workaround might be for you.
+
+How it works: The folder `clients/consumer-group-keep-alive` contains a class `KeepAliveConsumer` which will subscribe to a topic. But as soon as partitions are assigned to this consumer, it will pause directly and quit afterwards. However, the configured consumer group id will be rewritten by Kafka thus keeping the consumer group from beeing deleted for another 7 days.
+
+How to use: Customize the code to your needs, particularly the bootstrap servers, the authentication, the topic name and the consumer group ID. Then run the code using e.g. a cronjob at least twice per each 7 days (with a reaonsable delay, you never want to have more than 7 days between two invocations, obviously).
+
+Make sure not to run your actually consumers and this keep-alive-consumer in parallel!
+
+DISCLAIMER: This project is for demonstration purposes only. Using the concept in production is highly discouraged. Use at your own risk.
+
+== Preconditions
+
+This project has been tested with Java version 21.
+
+== Running Confluent Platform
+This is purely optional, for testing purposes. You can use this with any Kafka cluster.
+
+Change to folder `cluster`.
+
+Start the containers by running:
+```
+docker compose up -d
+```
+
+Stopping the containers:
+```
+docker-compose down
+```
+
+Cleaning up (CAREFUL: THIS WILL DELETE ALL UNUSED VOLUMES):
+```
+docker volumes prune
+```
+
+A broker will be available on localhost:9092. Additionally, control center is available on http://localhost:9021.
+
+== Building the Producers
+
+Initialize by running
+```
+gradle wrapper
+```
+
+Build Jar including all libraries with:
+
+```console
+./gradlew shadowJar
+```
+
+== Running the demo producer
+
+Change to the "clients" folder. Then use the following commands to run the code:
+
+```console
+./gradlew -p producer run
+```
+
+The producer will create a Kafka topic `test` and writes some data to it.
+
+You can read the data from the topic:
+
+```console
+kafka-console-consumer \
+  --from-beginning \
+  --topic test \
+  --bootstrap-server localhost:9092
+  --group console-test
+```
+
+Additionally, you can list consumer groups:
+
+```console
+kafka-consumer-groups \
+    --bootstrap-server localhost:9092 \
+    --list
+```
+
+If you want to see further information about the consumer group, use this command.
+
+```console
+kafka-consumer-groups \
+    --bootstrap-server localhost:9092 \
+    --describe \
+    --group <group-name>
+```
+
+However, you won't see the timestamp where the consumer group was updated the last time. For this internal information, we need to read the the internal topic `__consumer_offsets` directly:
+
+```console
+kafka-console-consumer \
+  --from-beginning \
+  --topic __consumer_offsets \
+  --bootstrap-server localhost:9092 \
+  --formatter "org.apache.kafka.tools.consumer.OffsetsMessageFormatter"
+```
+
+Leave the last console consumer running.
+
+Now, run the KeepAliveConsumer:
+
+```console
+./gradlew -p consumer-group-keep-alive run
+```
+
+You will see a new event in the offset topic each time you run that command, but the special consumer won't show any events.
+The group will get a new timestamp each time and the countdown for it's destruction will start again.
+
+== Some helpful commands
+
+Consume from the topic like this, including the headers of the messages:
+
+```shell
+kafka-console-consumer --bootstrap-server localhost:9092 \
+    --from-beginning \
+    --property print.headers=true \
+    --topic test
+```
+
+Note that the above command will also show uncommited messages. Thus, if you want to see only commited messages, use the following command instead:
+
+```shell
+kafka-console-consumer --bootstrap-server localhost:9092 \
+    --from-beginning \
+    --isolation-level=read_committed \
+    --property print.headers=true \
+    --topic test
+```
+
+You can delete the auto-created topic like this:
+
+```shell
+kafka-topics --bootstrap-server localhost:9092 --delete --topic test
+```
+
+== Cleaning up
+
+If you have used the Confluent Platform Kafka cluster with docker, shut it down like this. Go to the `cluster` folder and run:
+
+```console
+docker compose down -v
+```
+
