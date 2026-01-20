@@ -141,4 +141,3 @@ If you have used the Confluent Platform Kafka cluster with docker, shut it down 
 ```console
 docker compose down -v
 ```
-
